@@ -204,8 +204,8 @@ public class MainActivity extends Activity {
                     event.put("time", System.currentTimeMillis());
                     event.put("level", message.messageLevel().name());
                     event.put("line", message.lineNumber());
-                    event.put("message", truncate(message.message(), 500));
-                    // Console text may contain user content; retain only warnings/errors and truncate.
+                    event.put("source", safeUrl(Uri.parse(message.sourceId())));
+                    // Do not retain console message text because it may contain page or user data.
                     if (message.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR ||
                         message.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.WARNING) {
                         addEvent(event);
