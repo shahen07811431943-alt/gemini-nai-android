@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
@@ -11,20 +12,45 @@ import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.Button;
+import android.widget.FrameLayout;
 import android.widget.Toast;
+import android.view.Gravity;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.WindowManager;
+
+import org.json.JSONArray;
+import org.json.JSONException;
+import org.json.JSONObject;
+import org.json.JSONTokener;
+
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.Locale;
+import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
     private static final String GEMINI_URL = "https://gemini.google.com/app";
     private static final int FILE_CHOOSER_REQUEST = 4101;
     private static final int MEDIA_PERMISSION_REQUEST = 4102;
+    private static final int EXPORT_REPORT_REQUEST = 4103;
+    private static final int MAX_EVENTS = 2500;
 
     private WebView web;
     private ValueCallback<Uri[]> filePathCallback;
     private PermissionRequest pendingPermissionRequest;
+    private final Object eventLock = new Object();
+    private final JSONArray networkEvents = new JSONArray();
+    private JSONObject pendingReport;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -32,10 +58,11 @@ public class MainActivity extends Activity {
         getWindow().setStatusBarColor(0xFFF8F7FC);
         getWindow().setNavigationBarColor(0xFFF8F7FC);
         getWindow().getDecorView().setSystemUiVisibility(
-            android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR |
-            android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR |
+            View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         );
 
+        FrameLayout root = new FrameLayout(this);
         web = new WebView(this);
         web.setBackgroundColor(0xFFF8F7FC);
 
@@ -56,6 +83,9 @@ public class MainActivity extends Activity {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             settings.setSafeBrowsingEnabled(true);
         }
+        if ((getApplicationInfo().flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0) {
+            WebView.setWebContentsDebuggingEnabled(true);
+        }
 
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
@@ -74,10 +104,65 @@ public class MainActivity extends Activity {
                 return handleUrl(Uri.parse(url));
             }
 
+            @Override
+            public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
+                JSONObject event = new JSONObject();
+                try {
+                    event.put("type", "request_observed");
+                    event.put("time", System.currentTimeMillis());
+                    event.put("url", safeUrl(request.getUrl()));
+                    event.put("method", request.getMethod());
+                    event.put("main_frame", request.isForMainFrame());
+                    event.put("redirect", request.isRedirect());
+                    // Deliberately do not record headers, cookies, authorization, or request bodies.
+                } catch (JSONException ignored) {}
+                addEvent(event);
+                return super.shouldInterceptRequest(view, request);
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                addSimpleEvent("navigation_started", safeUrl(Uri.parse(url)), null);
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                addSimpleEvent("navigation_finished", safeUrl(Uri.parse(url)), null);
+            }
+
+            @Override
+            public void onReceivedHttpError(WebView view, WebResourceRequest request,
+                                            android.webkit.WebResourceResponse response) {
+                JSONObject event = new JSONObject();
+                try {
+                    event.put("type", "http_error");
+                    event.put("time", System.currentTimeMillis());
+                    event.put("url", safeUrl(request.getUrl()));
+                    event.put("status", response.getStatusCode());
+                    event.put("reason", response.getReasonPhrase());
+                    event.put("main_frame", request.isForMainFrame());
+                } catch (JSONException ignored) {}
+                addEvent(event);
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
+                JSONObject event = new JSONObject();
+                try {
+                    event.put("type", "web_error");
+                    event.put("time", System.currentTimeMillis());
+                    event.put("url", safeUrl(request.getUrl()));
+                    event.put("code", error.getErrorCode());
+                    event.put("description", String.valueOf(error.getDescription()));
+                    event.put("main_frame", request.isForMainFrame());
+                } catch (JSONException ignored) {}
+                addEvent(event);
+            }
+
             private boolean handleUrl(Uri uri) {
                 String scheme = uri.getScheme() == null ? "" : uri.getScheme();
                 if ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme)) {
-                    String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
+                    String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
                     if (host.equals("google.com") || host.endsWith(".google.com") ||
                         host.equals("googleapis.com") || host.endsWith(".googleapis.com") ||
                         host.equals("gstatic.com") || host.endsWith(".gstatic.com") ||
@@ -86,8 +171,7 @@ public class MainActivity extends Activity {
                     }
                 }
                 try {
-                    Intent intent = new Intent(Intent.ACTION_VIEW, uri);
-                    startActivity(intent);
+                    startActivity(new Intent(Intent.ACTION_VIEW, uri));
                 } catch (Exception ignored) {
                     Toast.makeText(MainActivity.this, "تعذر فتح الرابط.", Toast.LENGTH_SHORT).show();
                 }
@@ -101,15 +185,32 @@ public class MainActivity extends Activity {
                                              FileChooserParams params) {
                 if (filePathCallback != null) filePathCallback.onReceiveValue(null);
                 filePathCallback = callback;
-                Intent intent = params.createIntent();
                 try {
-                    startActivityForResult(intent, FILE_CHOOSER_REQUEST);
+                    startActivityForResult(params.createIntent(), FILE_CHOOSER_REQUEST);
                     return true;
                 } catch (Exception e) {
                     filePathCallback = null;
                     Toast.makeText(MainActivity.this, "تعذر فتح منتقي الملفات.", Toast.LENGTH_SHORT).show();
                     return false;
                 }
+            }
+
+            @Override
+            public boolean onConsoleMessage(android.webkit.ConsoleMessage message) {
+                JSONObject event = new JSONObject();
+                try {
+                    event.put("type", "page_console");
+                    event.put("time", System.currentTimeMillis());
+                    event.put("level", message.messageLevel().name());
+                    event.put("line", message.lineNumber());
+                    event.put("message", truncate(message.message(), 500));
+                    // Console text may contain user content; retain only warnings/errors and truncate.
+                    if (message.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.ERROR ||
+                        message.messageLevel() == android.webkit.ConsoleMessage.MessageLevel.WARNING) {
+                        addEvent(event);
+                    }
+                } catch (JSONException ignored) {}
+                return true;
             }
 
             @Override
@@ -123,13 +224,120 @@ public class MainActivity extends Activity {
             }
         });
 
-        setContentView(web);
+        root.addView(web, new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        Button exportButton = new Button(this);
+        exportButton.setText("تصدير تقرير التحليل");
+        exportButton.setTextSize(12);
+        exportButton.setAllCaps(false);
+        exportButton.setTextColor(Color.WHITE);
+        exportButton.setBackgroundTintList(android.content.res.ColorStateList.valueOf(0xFF4B55A5));
+        exportButton.setOnClickListener(v -> exportDiagnostics());
+        FrameLayout.LayoutParams buttonParams = new FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, dp(48), Gravity.TOP | Gravity.END);
+        buttonParams.setMargins(dp(8), dp(10), dp(10), dp(8));
+        root.addView(exportButton, buttonParams);
+
+        setContentView(root);
         if (state == null) {
             web.loadUrl(GEMINI_URL);
         } else {
             web.restoreState(state);
             if (web.getUrl() == null) web.loadUrl(GEMINI_URL);
         }
+    }
+
+    private int dp(int value) {
+        return (int) (value * getResources().getDisplayMetrics().density + 0.5f);
+    }
+
+    private static String truncate(String value, int max) {
+        if (value == null) return "";
+        return value.length() <= max ? value : value.substring(0, max);
+    }
+
+    private static String safeUrl(Uri uri) {
+        if (uri == null) return "";
+        String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase(Locale.ROOT);
+        String path = uri.getPath() == null ? "/" : uri.getPath();
+        // Remove query/fragment and mask likely identifiers in URL path segments.
+        String[] parts = path.split("/");
+        StringBuilder clean = new StringBuilder();
+        Pattern idLike = Pattern.compile("(?i)^[a-f0-9-]{20,}$|^\\d{6,}$");
+        for (String part : parts) {
+            clean.append('/');
+            if (idLike.matcher(part).matches()) clean.append(":id");
+            else clean.append(truncate(part, 80));
+        }
+        return (uri.getScheme() == null ? "https" : uri.getScheme()) + "://" + host + clean;
+    }
+
+    private void addSimpleEvent(String type, String url, String detail) {
+        JSONObject event = new JSONObject();
+        try {
+            event.put("type", type);
+            event.put("time", System.currentTimeMillis());
+            event.put("url", url);
+            if (detail != null) event.put("detail", detail);
+        } catch (JSONException ignored) {}
+        addEvent(event);
+    }
+
+    private void addEvent(JSONObject event) {
+        synchronized (eventLock) {
+            if (networkEvents.length() >= MAX_EVENTS) return;
+            networkEvents.put(event);
+        }
+    }
+
+    private void exportDiagnostics() {
+        if (web == null) return;
+        Toast.makeText(this, "يجمع معلومات الصفحة والموارد... لا يتم حفظ الرسائل أو رموز الدخول.", Toast.LENGTH_LONG).show();
+        String js = "(function(){try{" +
+            "var counts={};document.querySelectorAll('*').forEach(function(e){var t=e.tagName.toLowerCase();counts[t]=(counts[t]||0)+1;});" +
+            "var clean=function(u){try{var x=new URL(u,location.href);return x.origin+x.pathname.replace(/\\/[a-f0-9-]{20,}(?=\\/|$)/ig,'/:id').replace(/\\/\\d{6,}(?=\\/|$)/g,'/:id');}catch(e){return '';}};" +
+            "var scripts=Array.from(document.scripts).map(function(s){return clean(s.src);}).filter(Boolean);" +
+            "var styles=Array.from(document.querySelectorAll('link[rel=stylesheet]')).map(function(s){return clean(s.href);}).filter(Boolean);" +
+            "var frames=Array.from(document.querySelectorAll('iframe')).map(function(f){return clean(f.src);}).filter(Boolean);" +
+            "var metas=Array.from(document.querySelectorAll('meta')).map(function(m){return {name:m.name||m.getAttribute('property')||'',contentLength:(m.content||'').length};});" +
+            "var perf=performance.getEntriesByType('resource').map(function(r){return {name:clean(r.name),kind:r.initiatorType||'',durationMs:Math.round(r.duration),transferBytes:r.transferSize||0,encodedBytes:r.encodedBodySize||0};});" +
+            "return JSON.stringify({capturedAt:new Date().toISOString(),page:{origin:location.origin,path:location.pathname,title:document.title,readyState:document.readyState},document:{elementCounts:counts,scriptCount:scripts.length,stylesheetCount:styles.length,iframeCount:frames.length,meta:metas},scripts:Array.from(new Set(scripts)),stylesheets:Array.from(new Set(styles)),frames:frames,performanceResources:perf});" +
+            "}catch(e){return JSON.stringify({captureError:String(e)});}})();";
+        web.evaluateJavascript(js, value -> {
+            JSONObject snapshot = new JSONObject();
+            try {
+                Object parsed = new JSONTokener(value == null ? "null" : value).nextValue();
+                if (parsed instanceof String) snapshot = new JSONObject((String) parsed);
+                else if (parsed instanceof JSONObject) snapshot = (JSONObject) parsed;
+            } catch (Exception ignored) {}
+            JSONObject report = new JSONObject();
+            try {
+                report.put("reportType", "Gemini Nai WebView Diagnostics");
+                report.put("reportVersion", 1);
+                report.put("generatedAt", new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US).format(new Date()));
+                report.put("app", "Gemini Nai");
+                report.put("webViewVersion", WebView.getCurrentWebViewPackage() == null ? "unknown" :
+                    WebView.getCurrentWebViewPackage().versionName);
+                report.put("scope", "Browser-visible metadata only. No cookies, authorization headers, request/response bodies, passwords, chat text, or backend source code are collected.");
+                report.put("pageSnapshot", snapshot);
+                JSONArray eventsCopy = new JSONArray();
+                synchronized (eventLock) {
+                    for (int i = 0; i < networkEvents.length(); i++) eventsCopy.put(networkEvents.opt(i));
+                }
+                report.put("observedEvents", eventsCopy);
+                report.put("limitations", new JSONArray()
+                    .put("WebView request interception does not expose every fetch/XHR body, response body, WebSocket frame, or service-worker exchange.")
+                    .put("The browser only receives client-side files; Gemini server implementation and private source code are not downloadable from the page.")
+                    .put("Resource URLs are listed with query strings removed and likely identifiers masked."));
+            } catch (JSONException ignored) {}
+            pendingReport = report;
+            Intent create = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            create.addCategory(Intent.CATEGORY_OPENABLE);
+            create.setType("application/json");
+            create.putExtra(Intent.EXTRA_TITLE, "gemini_page_diagnostics.json");
+            startActivityForResult(create, EXPORT_REPORT_REQUEST);
+        });
     }
 
     private void handleWebPermission(PermissionRequest request) {
@@ -139,31 +347,24 @@ public class MainActivity extends Activity {
             request.deny();
             return;
         }
-
         boolean needsCamera = false;
         boolean needsAudio = false;
         for (String resource : request.getResources()) {
             if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) needsCamera = true;
             if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) needsAudio = true;
         }
-
         if (Build.VERSION.SDK_INT < 23) {
             request.grant(request.getResources());
             return;
         }
-
-        boolean cameraOk = !needsCamera ||
-            checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
-        boolean audioOk = !needsAudio ||
-            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
-
+        boolean cameraOk = !needsCamera || checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+        boolean audioOk = !needsAudio || checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
         if (cameraOk && audioOk) {
             request.grant(request.getResources());
             return;
         }
-
         pendingPermissionRequest = request;
-        java.util.ArrayList<String> permissions = new java.util.ArrayList<>();
+        ArrayList<String> permissions = new ArrayList<>();
         if (needsCamera && !cameraOk) permissions.add(Manifest.permission.CAMERA);
         if (needsAudio && !audioOk) permissions.add(Manifest.permission.RECORD_AUDIO);
         requestPermissions(permissions.toArray(new String[0]), MEDIA_PERMISSION_REQUEST);
@@ -174,13 +375,10 @@ public class MainActivity extends Activity {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
         if (requestCode == MEDIA_PERMISSION_REQUEST && pendingPermissionRequest != null) {
             boolean allGranted = true;
-            for (int result : grantResults) {
-                if (result != PackageManager.PERMISSION_GRANTED) allGranted = false;
-            }
+            for (int result : grantResults) if (result != PackageManager.PERMISSION_GRANTED) allGranted = false;
             PermissionRequest request = pendingPermissionRequest;
             pendingPermissionRequest = null;
-            if (allGranted) request.grant(request.getResources());
-            else request.deny();
+            if (allGranted) request.grant(request.getResources()); else request.deny();
         }
     }
 
@@ -191,6 +389,19 @@ public class MainActivity extends Activity {
             Uri[] results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
             filePathCallback.onReceiveValue(results);
             filePathCallback = null;
+        } else if (requestCode == EXPORT_REPORT_REQUEST && resultCode == RESULT_OK && data != null && data.getData() != null) {
+            try (OutputStream out = getContentResolver().openOutputStream(data.getData())) {
+                if (out != null && pendingReport != null) {
+                    out.write(pendingReport.toString(2).getBytes(StandardCharsets.UTF_8));
+                    Toast.makeText(this, "تم حفظ تقرير التحليل.", Toast.LENGTH_LONG).show();
+                }
+            } catch (Exception e) {
+                Toast.makeText(this, "تعذر حفظ التقرير: " + e.getMessage(), Toast.LENGTH_LONG).show();
+            } finally {
+                pendingReport = null;
+            }
+        } else if (requestCode == EXPORT_REPORT_REQUEST) {
+            pendingReport = null;
         }
     }
 
