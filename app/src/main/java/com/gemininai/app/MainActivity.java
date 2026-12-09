@@ -1,33 +1,33 @@
 package com.gemininai.app;
 
+import android.Manifest;
 import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
-import android.webkit.JavascriptInterface;
+import android.webkit.CookieManager;
+import android.webkit.PermissionRequest;
+import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
-import android.content.SharedPreferences;
-
-import org.json.JSONArray;
-import org.json.JSONObject;
-
-import java.io.BufferedReader;
-import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.OutputStream;
-import java.net.HttpURLConnection;
-import java.net.URL;
-import java.nio.charset.StandardCharsets;
-import java.util.UUID;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
+import android.widget.Toast;
 
 public class MainActivity extends Activity {
-    private WebView web;
-    private SharedPreferences prefs;
-    private final ExecutorService executor = Executors.newSingleThreadExecutor();
+    private static final String GEMINI_URL = "https://gemini.google.com/app";
+    private static final int FILE_CHOOSER_REQUEST = 4101;
+    private static final int MEDIA_PERMISSION_REQUEST = 4102;
 
-    @Override public void onCreate(Bundle state) {
+    private WebView web;
+    private ValueCallback<Uri[]> filePathCallback;
+    private PermissionRequest pendingPermissionRequest;
+
+    @Override
+    protected void onCreate(Bundle state) {
         super.onCreate(state);
         getWindow().setStatusBarColor(0xFFF8F7FC);
         getWindow().setNavigationBarColor(0xFFF8F7FC);
@@ -35,122 +35,186 @@ public class MainActivity extends Activity {
             android.view.View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR |
             android.view.View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
         );
-        prefs = getSharedPreferences("gemini_nai_settings", MODE_PRIVATE);
+
         web = new WebView(this);
         web.setBackgroundColor(0xFFF8F7FC);
-        web.getSettings().setJavaScriptEnabled(true);
-        web.getSettings().setDomStorageEnabled(true);
-        web.setWebViewClient(new WebViewClient());
-        web.setWebChromeClient(new WebChromeClient());
-        web.addJavascriptInterface(new Bridge(), "AndroidBridge");
-        setContentView(web);
-        web.loadUrl("file:///android_asset/chat.html");
-    }
 
-    private void js(String script) {
-        runOnUiThread(() -> web.evaluateJavascript(script, null));
-    }
-
-    private class Bridge {
-        @JavascriptInterface public void saveConfig(String apiKey, String model) {
-            prefs.edit().putString("api_key", apiKey == null ? "" : apiKey.trim())
-                .putString("model", model == null || model.trim().isEmpty() ? "gemini-2.5-flash" : model.trim())
-                .apply();
+        WebSettings settings = web.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setDatabaseEnabled(true);
+        settings.setLoadWithOverviewMode(true);
+        settings.setUseWideViewPort(true);
+        settings.setJavaScriptCanOpenWindowsAutomatically(true);
+        settings.setSupportMultipleWindows(false);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(true);
+        settings.setMediaPlaybackRequiresUserGesture(true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            settings.setSafeBrowsingEnabled(true);
         }
 
-        @JavascriptInterface public String loadConfig() {
-            JSONObject o = new JSONObject();
-            try {
-                o.put("apiKey", prefs.getString("api_key", ""));
-                o.put("model", prefs.getString("model", "gemini-2.5-flash"));
-            } catch (Exception ignored) {}
-            return o.toString();
+        CookieManager cookies = CookieManager.getInstance();
+        cookies.setAcceptCookie(true);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
+            cookies.setAcceptThirdPartyCookies(web, true);
         }
 
-        @JavascriptInterface public void sendMessage(String requestId, String prompt) {
-            final String id = requestId == null ? UUID.randomUUID().toString() : requestId;
-            final String key = prefs.getString("api_key", "");
-            final String model = prefs.getString("model", "gemini-2.5-flash");
-            if (key.isEmpty()) {
-                js("window.nativeResult(" + JSONObject.quote(id) + ",false," +
-                    JSONObject.quote("أضف مفتاح Gemini API من الإعدادات أولاً.") + ")");
-                return;
-            }
-            executor.execute(() -> callGemini(id, prompt, key, model));
-        }
-    }
-
-    private void callGemini(String id, String prompt, String key, String model) {
-        HttpURLConnection conn = null;
-        try {
-            js("window.nativeStatus(" + JSONObject.quote(id) + ",'processing')");
-            String safeModel = model.replaceAll("[^A-Za-z0-9._-]", "");
-            URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/" +
-                safeModel + ":generateContent?key=" + java.net.URLEncoder.encode(key, "UTF-8"));
-            conn = (HttpURLConnection) url.openConnection();
-            conn.setRequestMethod("POST");
-            conn.setConnectTimeout(20000);
-            conn.setReadTimeout(90000);
-            conn.setDoOutput(true);
-            conn.setRequestProperty("Content-Type", "application/json; charset=utf-8");
-
-            JSONObject part = new JSONObject().put("text", prompt);
-            JSONArray parts = new JSONArray().put(part);
-            JSONObject content = new JSONObject().put("parts", parts);
-            JSONObject body = new JSONObject().put("contents", new JSONArray().put(content));
-            body.put("generationConfig", new JSONObject().put("temperature", 0.7));
-
-            try (OutputStream out = conn.getOutputStream()) {
-                out.write(body.toString().getBytes(StandardCharsets.UTF_8));
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                return handleUrl(request.getUrl());
             }
 
-            int code = conn.getResponseCode();
-            InputStream stream = code >= 200 && code < 300 ? conn.getInputStream() : conn.getErrorStream();
-            StringBuilder raw = new StringBuilder();
-            try (BufferedReader reader = new BufferedReader(new InputStreamReader(stream, StandardCharsets.UTF_8))) {
-                String line;
-                while ((line = reader.readLine()) != null) raw.append(line);
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, String url) {
+                return handleUrl(Uri.parse(url));
             }
 
-            JSONObject response = new JSONObject(raw.toString());
-            if (code < 200 || code >= 300) {
-                String message = response.optJSONObject("error") != null
-                    ? response.getJSONObject("error").optString("message", "HTTP " + code)
-                    : "HTTP " + code;
-                throw new Exception(message);
+            private boolean handleUrl(Uri uri) {
+                String scheme = uri.getScheme() == null ? "" : uri.getScheme();
+                if ("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme)) {
+                    String host = uri.getHost() == null ? "" : uri.getHost().toLowerCase();
+                    if (host.equals("google.com") || host.endsWith(".google.com") ||
+                        host.equals("googleapis.com") || host.endsWith(".googleapis.com") ||
+                        host.equals("gstatic.com") || host.endsWith(".gstatic.com") ||
+                        host.equals("googleusercontent.com") || host.endsWith(".googleusercontent.com")) {
+                        return false;
+                    }
+                }
+                try {
+                    Intent intent = new Intent(Intent.ACTION_VIEW, uri);
+                    startActivity(intent);
+                } catch (Exception ignored) {
+                    Toast.makeText(MainActivity.this, "تعذر فتح الرابط.", Toast.LENGTH_SHORT).show();
+                }
+                return true;
             }
+        });
 
-            JSONArray candidates = response.optJSONArray("candidates");
-            if (candidates == null || candidates.length() == 0) throw new Exception("لم يصل رد من النموذج.");
-            JSONObject candidate = candidates.getJSONObject(0);
-            JSONObject responseContent = candidate.optJSONObject("content");
-            JSONArray responseParts = responseContent == null ? null : responseContent.optJSONArray("parts");
-            StringBuilder answer = new StringBuilder();
-            if (responseParts != null) {
-                for (int i = 0; i < responseParts.length(); i++) {
-                    answer.append(responseParts.getJSONObject(i).optString("text", ""));
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback,
+                                             FileChooserParams params) {
+                if (filePathCallback != null) filePathCallback.onReceiveValue(null);
+                filePathCallback = callback;
+                Intent intent = params.createIntent();
+                try {
+                    startActivityForResult(intent, FILE_CHOOSER_REQUEST);
+                    return true;
+                } catch (Exception e) {
+                    filePathCallback = null;
+                    Toast.makeText(MainActivity.this, "تعذر فتح منتقي الملفات.", Toast.LENGTH_SHORT).show();
+                    return false;
                 }
             }
-            if (answer.length() == 0) throw new Exception("الرد لا يحتوي على نص قابل للعرض.");
-            js("window.nativeResult(" + JSONObject.quote(id) + ",true," +
-                JSONObject.quote(answer.toString()) + ")");
-        } catch (Exception e) {
-            String message = e.getMessage() == null ? "تعذر الاتصال بالخدمة." : e.getMessage();
-            js("window.nativeResult(" + JSONObject.quote(id) + ",false," +
-                JSONObject.quote(message) + ")");
-        } finally {
-            if (conn != null) conn.disconnect();
+
+            @Override
+            public void onPermissionRequest(PermissionRequest request) {
+                runOnUiThread(() -> handleWebPermission(request));
+            }
+
+            @Override
+            public void onPermissionRequestCanceled(PermissionRequest request) {
+                if (pendingPermissionRequest == request) pendingPermissionRequest = null;
+            }
+        });
+
+        setContentView(web);
+        if (state == null) {
+            web.loadUrl(GEMINI_URL);
+        } else {
+            web.restoreState(state);
+            if (web.getUrl() == null) web.loadUrl(GEMINI_URL);
         }
     }
 
-    @Override public void onBackPressed() {
+    private void handleWebPermission(PermissionRequest request) {
+        Uri origin = request.getOrigin();
+        String host = origin == null ? "" : origin.getHost();
+        if (host == null || !(host.equals("gemini.google.com") || host.endsWith(".google.com"))) {
+            request.deny();
+            return;
+        }
+
+        boolean needsCamera = false;
+        boolean needsAudio = false;
+        for (String resource : request.getResources()) {
+            if (PermissionRequest.RESOURCE_VIDEO_CAPTURE.equals(resource)) needsCamera = true;
+            if (PermissionRequest.RESOURCE_AUDIO_CAPTURE.equals(resource)) needsAudio = true;
+        }
+
+        if (Build.VERSION.SDK_INT < 23) {
+            request.grant(request.getResources());
+            return;
+        }
+
+        boolean cameraOk = !needsCamera ||
+            checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED;
+        boolean audioOk = !needsAudio ||
+            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
+
+        if (cameraOk && audioOk) {
+            request.grant(request.getResources());
+            return;
+        }
+
+        pendingPermissionRequest = request;
+        java.util.ArrayList<String> permissions = new java.util.ArrayList<>();
+        if (needsCamera && !cameraOk) permissions.add(Manifest.permission.CAMERA);
+        if (needsAudio && !audioOk) permissions.add(Manifest.permission.RECORD_AUDIO);
+        requestPermissions(permissions.toArray(new String[0]), MEDIA_PERMISSION_REQUEST);
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == MEDIA_PERMISSION_REQUEST && pendingPermissionRequest != null) {
+            boolean allGranted = true;
+            for (int result : grantResults) {
+                if (result != PackageManager.PERMISSION_GRANTED) allGranted = false;
+            }
+            PermissionRequest request = pendingPermissionRequest;
+            pendingPermissionRequest = null;
+            if (allGranted) request.grant(request.getResources());
+            else request.deny();
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode == FILE_CHOOSER_REQUEST && filePathCallback != null) {
+            Uri[] results = WebChromeClient.FileChooserParams.parseResult(resultCode, data);
+            filePathCallback.onReceiveValue(results);
+            filePathCallback = null;
+        }
+    }
+
+    @Override
+    public void onBackPressed() {
         if (web != null && web.canGoBack()) web.goBack();
         else super.onBackPressed();
     }
 
-    @Override protected void onDestroy() {
-        executor.shutdownNow();
-        if (web != null) web.destroy();
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        if (web != null) web.saveState(outState);
+        super.onSaveInstanceState(outState);
+    }
+
+    @Override
+    protected void onDestroy() {
+        if (filePathCallback != null) filePathCallback.onReceiveValue(null);
+        if (pendingPermissionRequest != null) pendingPermissionRequest.deny();
+        if (web != null) {
+            web.stopLoading();
+            web.destroy();
+            web = null;
+        }
         super.onDestroy();
     }
 }
