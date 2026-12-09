@@ -129,6 +129,7 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 addSimpleEvent("navigation_finished", safeUrl(Uri.parse(url)), null);
+                installInteractionProbe();
             }
 
             @Override
@@ -229,7 +230,7 @@ public class MainActivity extends Activity {
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         Button exportButton = new Button(this);
-        exportButton.setText("تصدير تقرير التحليل");
+        exportButton.setText("مختبر فحص Gemini");
         exportButton.setTextSize(12);
         exportButton.setAllCaps(false);
         exportButton.setTextColor(Color.WHITE);
@@ -292,18 +293,44 @@ public class MainActivity extends Activity {
         }
     }
 
+    private void installInteractionProbe() {
+        if (web == null) return;
+        String probe = "(function(){try{if(window.__geminiNaiLabInstalled)return;window.__geminiNaiLabInstalled=true;window.__geminiNaiLabEvents=[];" +
+            "var clean=function(u){try{var x=new URL(u,location.href);return x.origin+x.pathname.replace(/\\/[a-f0-9-]{20,}(?=\\/|$)/ig,'/:id').replace(/\\/\\d{6,}(?=\\/|$)/g,'/:id');}catch(e){return '';}};" +
+            "var push=function(k,e){if(window.__geminiNaiLabEvents.length>=1000)return;var n=e&&e.target?e.target:null;if(!n)return;var o={kind:k,time:Date.now(),tag:(n.tagName||'').toLowerCase(),id:n.id||'',role:n.getAttribute?n.getAttribute('role')||'':'',type:n.getAttribute?n.getAttribute('type')||'':'',name:n.getAttribute?n.getAttribute('name')||'':'',testId:n.getAttribute?n.getAttribute('data-testid')||'':''};if(k==='click'){var a=n.closest?n.closest('a'):null;if(a)o.href=clean(a.href);}if(k==='input'||k==='change')o.valueLength=n.value==null?null:String(n.value).length;window.__geminiNaiLabEvents.push(o);};" +
+            "document.addEventListener('click',function(e){push('click',e);},true);document.addEventListener('input',function(e){push('input',e);},true);document.addEventListener('change',function(e){push('change',e);},true);document.addEventListener('submit',function(e){push('submit',e);},true);" +
+            "}catch(e){}})();";
+        web.evaluateJavascript(probe, null);
+    }
+
     private void exportDiagnostics() {
         if (web == null) return;
         Toast.makeText(this, "يجمع معلومات الصفحة والموارد... لا يتم حفظ الرسائل أو رموز الدخول.", Toast.LENGTH_LONG).show();
         String js = "(function(){try{" +
-            "var counts={};document.querySelectorAll('*').forEach(function(e){var t=e.tagName.toLowerCase();counts[t]=(counts[t]||0)+1;});" +
+            "var counts={},attrCounts={},dataAttrs={},customTags={},ids=[],classes=[],svgSymbols=[],outline=[],shadowCount=0;" +
+            "var seen=new Set(),maxNodes=3500;" +
+            "function walk(root,depth){if(!root||depth>12)return;var nodes=root.querySelectorAll?root.querySelectorAll('*'):[];" +
+            "for(var i=0;i<nodes.length&&outline.length<maxNodes;i++){var e=nodes[i],t=e.tagName.toLowerCase();counts[t]=(counts[t]||0)+1;" +
+            "if(t.indexOf('-')>0)customTags[t]=(customTags[t]||0)+1;" +
+            "if(e.id&&ids.length<500&&!seen.has('i:'+e.id)){ids.push(e.id);seen.add('i:'+e.id);}" +
+            "if(e.classList)Array.from(e.classList).forEach(function(x){if(classes.length<700&&!seen.has('c:'+x)){classes.push(x);seen.add('c:'+x);}});" +
+            "Array.from(e.attributes||[]).forEach(function(a){attrCounts[a.name]=(attrCounts[a.name]||0)+1;if(a.name.indexOf('data-')===0)dataAttrs[a.name]=(dataAttrs[a.name]||0)+1;});" +
+            "var item={tag:t};if(e.id)item.id=e.id;if(e.getAttribute('role'))item.role=e.getAttribute('role');" +
+            "['aria-label','data-testid','name','type','href','src','action'].forEach(function(k){var v=e.getAttribute(k);if(v){if(k==='href'||k==='src'||k==='action')item[k]=clean(v);else item[k]=String(v).slice(0,160);}});" +
+            "if(e.value!==undefined&&e.value!==null)item.valueLength=String(e.value).length;outline.push(item);" +
+            "if(t==='svg'||t==='symbol'||t==='use'){var sid=e.id||e.getAttribute('href')||e.getAttribute('xlink:href')||'';if(svgSymbols.length<500)svgSymbols.push({tag:t,id:e.id||'',reference:String(sid).slice(0,180)});}" +
+            "if(e.shadowRoot){shadowCount++;walk(e.shadowRoot,depth+1);}}}" +
             "var clean=function(u){try{var x=new URL(u,location.href);return x.origin+x.pathname.replace(/\\/[a-f0-9-]{20,}(?=\\/|$)/ig,'/:id').replace(/\\/\\d{6,}(?=\\/|$)/g,'/:id');}catch(e){return '';}};" +
+            "walk(document,0);" +
             "var scripts=Array.from(document.scripts).map(function(s){return clean(s.src);}).filter(Boolean);" +
             "var styles=Array.from(document.querySelectorAll('link[rel=stylesheet]')).map(function(s){return clean(s.href);}).filter(Boolean);" +
             "var frames=Array.from(document.querySelectorAll('iframe')).map(function(f){return clean(f.src);}).filter(Boolean);" +
-            "var metas=Array.from(document.querySelectorAll('meta')).map(function(m){return {name:m.name||m.getAttribute('property')||'',contentLength:(m.content||'').length};});" +
-            "var perf=performance.getEntriesByType('resource').map(function(r){return {name:clean(r.name),kind:r.initiatorType||'',durationMs:Math.round(r.duration),transferBytes:r.transferSize||0,encodedBytes:r.encodedBodySize||0};});" +
-            "return JSON.stringify({capturedAt:new Date().toISOString(),page:{origin:location.origin,path:location.pathname,title:document.title,readyState:document.readyState},document:{elementCounts:counts,scriptCount:scripts.length,stylesheetCount:styles.length,iframeCount:frames.length,meta:metas},scripts:Array.from(new Set(scripts)),stylesheets:Array.from(new Set(styles)),frames:frames,performanceResources:perf});" +
+            "var metas=Array.from(document.querySelectorAll('meta')).map(function(m){return {name:m.name||m.getAttribute('property')||m.getAttribute('http-equiv')||'',contentLength:(m.content||'').length};});" +
+            "var perf=performance.getEntriesByType('resource').map(function(r){return {name:clean(r.name),kind:r.initiatorType||'',durationMs:Math.round(r.duration),startMs:Math.round(r.startTime),responseEndMs:Math.round(r.responseEnd),transferBytes:r.transferSize||0,encodedBytes:r.encodedBodySize||0};});" +
+            "var css={sheets:[],ruleSelectors:[],cssVariableNames:[]};Array.from(document.styleSheets||[]).slice(0,300).forEach(function(s){var q={href:clean(s.href||location.href),disabled:!!s.disabled,accessible:false,ruleCount:0};try{var rules=s.cssRules;q.accessible=true;q.ruleCount=rules.length;for(var j=0;j<rules.length&&css.ruleSelectors.length<1200;j++){var r=rules[j];if(r.selectorText)css.ruleSelectors.push(String(r.selectorText).slice(0,220));if(r.style)for(var z=0;z<r.style.length;z++){var pn=r.style[z];if(pn.indexOf('--')===0&&css.cssVariableNames.indexOf(pn)<0&&css.cssVariableNames.length<500)css.cssVariableNames.push(pn);}}}catch(e){q.accessError=String(e.name||'blocked');}css.sheets.push(q);});" +
+            "var forms=Array.from(document.forms||[]).map(function(f){return {method:(f.method||'get').toUpperCase(),action:clean(f.action),controlCount:f.elements?f.elements.length:0};});" +
+            "var controls=Array.from(document.querySelectorAll('button,input,textarea,select,[contenteditable=true],[role=button],[role=textbox]')).slice(0,800).map(function(e){return {tag:e.tagName.toLowerCase(),role:e.getAttribute('role')||'',type:e.getAttribute('type')||'',name:e.getAttribute('name')||'',id:e.id||'',ariaLabel:(e.getAttribute('aria-label')||'').slice(0,160),contentEditable:e.getAttribute('contenteditable')||'',valueLength:e.value==null?null:String(e.value).length};});" +
+            "return JSON.stringify({capturedAt:new Date().toISOString(),page:{origin:location.origin,path:location.pathname,title:document.title,readyState:document.readyState},document:{elementCounts:counts,attributeCounts:attrCounts,dataAttributeCounts:dataAttrs,uniqueIdSamples:ids,uniqueClassSamples:classes,customElementCounts:customTags,shadowRootCount:shadowCount,domOutline:outline,svgAndSymbolInventory:svgSymbols,scriptCount:scripts.length,stylesheetCount:styles.length,iframeCount:frames.length,meta:metas},scripts:Array.from(new Set(scripts)),stylesheets:Array.from(new Set(styles)),frames:frames,cssInventory:css,forms:forms,interactiveControls:controls,interactionEvents:window.__geminiNaiLabEvents||[],performanceResources:perf});" +
             "}catch(e){return JSON.stringify({captureError:String(e)});}})();";
         web.evaluateJavascript(js, value -> {
             JSONObject snapshot = new JSONObject();
@@ -315,7 +342,7 @@ public class MainActivity extends Activity {
             JSONObject report = new JSONObject();
             try {
                 report.put("reportType", "Gemini Nai WebView Diagnostics");
-                report.put("reportVersion", 1);
+                report.put("reportVersion", 2);
                 report.put("generatedAt", new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US).format(new Date()));
                 report.put("app", "Gemini Nai");
                 String webViewVersion = "unknown";
