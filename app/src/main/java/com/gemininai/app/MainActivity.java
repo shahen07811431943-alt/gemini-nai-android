@@ -14,6 +14,7 @@ import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceError;
 import android.webkit.WebResourceRequest;
+import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
@@ -113,7 +114,7 @@ public class MainActivity extends Activity {
                     event.put("url", safeUrl(request.getUrl()));
                     event.put("method", request.getMethod());
                     event.put("main_frame", request.isForMainFrame());
-                    event.put("redirect", request.isRedirect());
+                    event.put("redirect", Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && request.isRedirect());
                     // Deliberately do not record headers, cookies, authorization, or request bodies.
                 } catch (JSONException ignored) {}
                 addEvent(event);
@@ -317,8 +318,12 @@ public class MainActivity extends Activity {
                 report.put("reportVersion", 1);
                 report.put("generatedAt", new SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSSZ", Locale.US).format(new Date()));
                 report.put("app", "Gemini Nai");
-                report.put("webViewVersion", WebView.getCurrentWebViewPackage() == null ? "unknown" :
-                    WebView.getCurrentWebViewPackage().versionName);
+                String webViewVersion = "unknown";
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    android.content.pm.PackageInfo webViewPackage = WebView.getCurrentWebViewPackage();
+                    if (webViewPackage != null) webViewVersion = webViewPackage.versionName;
+                }
+                report.put("webViewVersion", webViewVersion);
                 report.put("scope", "Browser-visible metadata only. No cookies, authorization headers, request/response bodies, passwords, chat text, or backend source code are collected.");
                 report.put("pageSnapshot", snapshot);
                 JSONArray eventsCopy = new JSONArray();
