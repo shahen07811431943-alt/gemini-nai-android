@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#f8f7fc">
+<title>Gemini Nai</title>
+<style>
+:root{--bg:#f8f7fc;--surface:#fff;--ink:#24232b;--muted:#777582;--line:#e9e7ef;--accent:#6558d3;--soft:#efedff}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font-family:Roboto,"Noto Sans Arabic",Arial,sans-serif;height:100vh;display:flex;flex-direction:column}
+header{height:64px;display:flex;align-items:center;justify-content:space-between;padding:0 16px;border-bottom:1px solid var(--line);background:#ffffffed}
+.brand{display:flex;align-items:center;gap:10px;font-weight:700;font-size:18px}.spark{width:34px;height:34px;border-radius:12px;background:linear-gradient(140deg,#7062e6,#b5a7ff);display:grid;place-items:center;color:white;font-size:20px}
+button{border:0;cursor:pointer;font:inherit}.iconbtn{width:40px;height:40px;border-radius:50%;background:transparent;font-size:20px;color:var(--ink)}
+main{flex:1;overflow:auto;padding:18px 14px 12px;display:flex;flex-direction:column;gap:14px}
+.welcome{margin:auto 0;text-align:center;padding:25px 10px}.welcome .big{font-size:38px;margin-bottom:12px}.welcome h1{font-size:25px;margin:0 0 8px}.welcome p{color:var(--muted);line-height:1.8;margin:0}
+.msg{max-width:88%;padding:13px 15px;border-radius:18px;line-height:1.75;white-space:pre-wrap;overflow-wrap:anywhere}.user{align-self:flex-start;background:var(--soft);border-bottom-right-radius:5px}.assistant{align-self:flex-end;background:var(--surface);border:1px solid var(--line);border-bottom-left-radius:5px}
+.meta{font-size:11px;color:var(--muted);margin-top:7px;border-top:1px solid var(--line);padding-top:5px}
+.composer-wrap{padding:10px 12px calc(12px + env(safe-area-inset-bottom));background:var(--bg)}
+.composer{background:white;border:1px solid var(--line);border-radius:24px;padding:9px;display:flex;align-items:flex-end;gap:8px;box-shadow:0 4px 18px #29234a0b}
+textarea{border:0;outline:0;resize:none;flex:1;min-height:42px;max-height:130px;font:inherit;padding:10px 8px;background:transparent;color:var(--ink);line-height:1.5}
+.send{width:44px;height:44px;border-radius:50%;background:var(--accent);color:white;font-size:20px}.send:disabled{opacity:.45}
+.hint{text-align:center;font-size:11px;color:var(--muted);padding-top:7px}
+#settings{position:fixed;inset:0;background:#17152666;display:none;align-items:flex-end;z-index:5}#settings.show{display:flex}
+.panel{background:white;width:100%;border-radius:22px 22px 0 0;padding:22px 18px 30px;max-height:85vh;overflow:auto}
+.panel h2{margin:0 0 18px}.field{display:block;margin:14px 0}.field span{display:block;font-size:13px;color:var(--muted);margin-bottom:7px}
+input{width:100%;border:1px solid var(--line);border-radius:12px;padding:13px;font:inherit;direction:ltr;text-align:left}
+.actions{display:flex;gap:10px;margin-top:18px}.primary,.secondary{padding:12px 16px;border-radius:12px;flex:1}.primary{background:var(--accent);color:white}.secondary{background:#f0eff5}
+.note{font-size:12px;line-height:1.7;color:var(--muted);background:#f7f6fb;padding:10px;border-radius:10px}
+</style>
+</head>
+<body>
+<header><div class="brand"><div class="spark">✦</div><span>Gemini Nai</span></div><button class="iconbtn" onclick="openSettings()" aria-label="الإعدادات">⚙</button></header>
+<main id="messages">
+ <div class="welcome" id="welcome"><div class="big">✦</div><h1>مرحباً بك</h1><p>اكتب طلبك لبدء محادثة مع Gemini.<br>يمكنك متابعة حالة كل طلب ومعرفة نتيجته.</p></div>
+</main>
+<div class="composer-wrap"><div class="composer"><textarea id="prompt" rows="1" placeholder="اكتب رسالتك هنا..." oninput="resizeBox(this)" onkeydown="if(event.key==='Enter'&&!event.shiftKey){event.preventDefault();send()}"></textarea><button class="send" id="send" onclick="send()">↑</button></div><div class="hint">تحقق من إعداد مفتاح API قبل إرسال أول طلب.</div></div>
+<div id="settings" onclick="if(event.target===this)closeSettings()"><section class="panel">
+<h2>إعدادات الاتصال</h2>
+<label class="field"><span>مفتاح Gemini API</span><input id="apiKey" type="password" placeholder="أدخل المفتاح" autocomplete="off"></label>
+<label class="field"><span>اسم النموذج</span><input id="model" value="gemini-2.5-flash" placeholder="gemini-2.5-flash"></label>
+<div class="note">يُحفظ المفتاح محلياً على هذا الهاتف. وضع المفتاح داخل تطبيق موزع للمستخدمين ليس آمناً تماماً؛ للاستخدام العام يُفضّل تمرير الطلبات عبر خادم وسيط يحمي المفتاح.</div>
+<div class="actions"><button class="secondary" onclick="closeSettings()">إلغاء</button><button class="primary" onclick="saveSettings()">حفظ الإعدادات</button></div>
+</section></div>
+<script>
+const box=document.getElementById('messages'), input=document.getElementById('prompt'), sendBtn=document.getElementById('send');
+let busy=0;
+function resizeBox(el){el.style.height='auto';el.style.height=Math.min(el.scrollHeight,130)+'px'}
+function openSettings(){let c={};try{c=JSON.parse(AndroidBridge.loadConfig())}catch(e){}document.getElementById('apiKey').value=c.apiKey||'';document.getElementById('model').value=c.model||'gemini-2.5-flash';document.getElementById('settings').classList.add('show')}
+function closeSettings(){document.getElementById('settings').classList.remove('show')}
+function saveSettings(){AndroidBridge.saveConfig(document.getElementById('apiKey').value,document.getElementById('model').value);closeSettings();toast('تم حفظ إعدادات الاتصال على الهاتف.')}
+function toast(t){const n=document.createElement('div');n.className='msg assistant';n.textContent=t;box.appendChild(n);box.scrollTop=box.scrollHeight}
+function addMessage(text,kind,status){document.getElementById('welcome')?.remove();const el=document.createElement('div');el.className='msg '+kind;el.dataset.id=id||'';const body=document.createElement('div');body.textContent=text;el.appendChild(body);if(id){const meta=document.createElement('div');meta.className='meta';meta.id='meta-'+id;meta.textContent='رقم الطلب: '+id+' · الحالة: '+status;el.appendChild(meta)}box.appendChild(el);box.scrollTop=box.scrollHeight;return el}
+function send(){const text=input.value.trim();if(!text||busy)return;const id='req-'+Date.now()+'-'+Math.random().toString(36).slice(2,7);addMessage(text,'user',id,'تم الإرسال');const pending=addMessage('جارٍ إرسال الطلب ومعالجته...','assistant',id,'قيد الإرسال');input.value='';resizeBox(input);busy++;sendBtn.disabled=true;AndroidBridge.sendMessage(id,text)}
+window.nativeStatus=(id,status)=>{const m=document.getElementById('meta-'+id);if(m)m.textContent='رقم الطلب: '+id+' · الحالة: '+(status==='processing'?'قيد المعالجة':status)};
+window.nativeResult=(id,ok,text)=>{const old=[...box.querySelectorAll('.msg.assistant')].find(x=>x.dataset.id===id);if(old)old.remove();addMessage(text,'assistant',id,ok?'مكتمل':'فشل');busy=Math.max(0,busy-1);sendBtn.disabled=busy>0;box.scrollTop=box.scrollHeight};
+</script>
+</body></html>
