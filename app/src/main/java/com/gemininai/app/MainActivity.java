@@ -48,7 +48,7 @@ public class MainActivity extends Activity {
     }
 
     private void js(String script) {
-        runOnUiThread(() -> web.evaluateJavaScript(script, null));
+        runOnUiThread(() -> web.evaluateJavascript(script, null));
     }
 
     private class Bridge {
