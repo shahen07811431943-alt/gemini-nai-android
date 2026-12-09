@@ -39,7 +39,7 @@ public class MainActivity extends Activity {
         web = new WebView(this);
         web.setBackgroundColor(0xFFF8F7FC);
         web.getSettings().setJavaScriptEnabled(true);
-        web.getSettings().setDomStorageEnable(true);
+        web.getSettings().setDomStorageEnabled(true);
         web.setWebViewClient(new WebViewClient());
         web.setWebChromeClient(new WebChromeClient());
         web.addJavascriptInterface(new Bridge(), "AndroidBridge");
@@ -52,13 +52,13 @@ public class MainActivity extends Activity {
     }
 
     private class Bridge {
-        @NotificationInterface public void saveConfig(String apiKey, String model) {
+        @JavascriptInterface public void saveConfig(String apiKey, String model) {
             prefs.edit().putString("api_key", apiKey == null ? "" : apiKey.trim())
                 .putString("model", model == null || model.trim().isEmpty() ? "gemini-2.5-flash" : model.trim())
                 .apply();
         }
 
-        @NotificationInterface public String loadConfig() {
+        @JavascriptInterface public String loadConfig() {
             JSONObject o = new JSONObject();
             try {
                 o.put("apiKey", prefs.getString("api_key", ""));
